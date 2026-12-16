@@ -160,6 +160,13 @@ def cli(
                 rich_help_panel='Training options',
             )
         ] = False,
+        normalize_features: Annotated[
+            bool,
+            typer.Option(
+                help='L2-normalize each pooled image feature vector before the linear classifier',
+                rich_help_panel='Training options',
+            )
+        ] = False,
         evaluation_mode: Annotated[
             bool,
             typer.Option(

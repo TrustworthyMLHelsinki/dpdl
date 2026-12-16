@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,12 @@ from integration_utils import (
 
 
 @pytest.mark.integration
-def test_integration_feature_cache(tmp_path: Path, image_dataset_path: Path) -> None:
+@pytest.mark.parametrize('cache,normalize', [(True, False), (True, True), (False, True)])
+def test_integration_feature_cache(
+    tmp_path: Path, image_dataset_path: Path, cache: bool, normalize: bool
+) -> None:
+    # Dataset.map writes its Arrow cache next to the input files.
+    image_dataset_path = shutil.copytree(image_dataset_path, tmp_path / 'images')
     repo_root = Path(__file__).resolve().parents[1]
     env = base_env()
 
@@ -33,7 +39,6 @@ def test_integration_feature_cache(tmp_path: Path, image_dataset_path: Path) -> 
         '--no-privacy',
         '--peft',
         'head-only',
-        '--cache-features',
         '--use-steps',
         '--total-steps',
         '2',
@@ -53,6 +58,11 @@ def test_integration_feature_cache(tmp_path: Path, image_dataset_path: Path) -> 
         'feature-cache',
     ]
 
+    if cache:
+        cmd_args.append('--cache-features')
+    if normalize:
+        cmd_args.append('--normalize-features')
+
     result = run_distributed(cmd_args, env, repo_root)
 
     assert_config_and_hyperparams(
@@ -65,7 +75,8 @@ def test_integration_feature_cache(tmp_path: Path, image_dataset_path: Path) -> 
             'model_name': 'resnet18',
             'privacy': False,
             'peft': 'head-only',
-            'cache_features': True,
+            'cache_features': cache,
+            'normalize_features': normalize,
             'use_steps': True,
             'num_workers': 1,
             'log_dir': str(tmp_path),
@@ -84,5 +95,5 @@ def test_integration_feature_cache(tmp_path: Path, image_dataset_path: Path) -> 
     assert_runtime(tmp_path / 'feature-cache')
 
     output = f'{result.stdout}\n{result.stderr}'
-    assert 'Feature caching enabled, caching features.' in output
-    assert 'Feature caching finished.' in output
+    assert ('Feature caching enabled, caching features.' in output) == cache
+    assert ('Feature caching finished.' in output) == cache

@@ -120,6 +120,7 @@ class Configuration(BaseModel):
     lora_alpha: Optional[int] = None
     pretrained: bool = True
     cache_features: Optional[bool] = False
+    normalize_features: bool = False
     use_steps: Optional[bool] = False
     evaluation_mode: Optional[bool] = False
     dataset_label_field: Optional[str] = None
@@ -202,7 +203,11 @@ class Configuration(BaseModel):
         return values
 
     @root_validator(pre=True)
-    def check_feature_cache(cls, values):
+    def check_feature_options(cls, values):
+        if values.get('normalize_features') and (
+            values.get('llm') or values.get('task', 'ImageClassification') != 'ImageClassification'
+        ):
+            raise ValueError('--normalize-features requires an image classification model.')
         cache_features = values.get('cache_features')
         peft_method = values.get('peft')
 
@@ -263,6 +268,7 @@ class Configuration(BaseModel):
             ('Use pretrained model', self.pretrained),
             ('Pretrained model weight perturbation noise level', self.weight_perturbation_level),
             ('Use precomputed features', self.cache_features),
+            ('Normalize features', self.normalize_features),
             ('Use steps instead of epochs', self.use_steps),
             ('Evaluation mode', self.evaluation_mode),
             ('Save final model', self.save_model),

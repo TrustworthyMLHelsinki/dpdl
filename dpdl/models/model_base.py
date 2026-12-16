@@ -18,7 +18,9 @@ class ModelBase(torch.nn.Module):
         output_dim: int = 10,
         use_feature_cache: bool = False,
         criterion: torch.nn.Module = None,
-        metrics: Optional[Dict[str, Any]] = None
+        metrics: Optional[Dict[str, Any]] = None,
+        *,
+        normalize_features: bool = False,
     ):
 
         super().__init__()
@@ -26,6 +28,14 @@ class ModelBase(torch.nn.Module):
         self.model = model_instance
         self.output_dim = output_dim
         self.use_feature_cache = use_feature_cache
+        self.normalize_features = normalize_features
+
+        if normalize_features:
+            classifier = self.get_classifier()
+            if not (isinstance(classifier, torch.nn.Linear) or (
+                isinstance(classifier, torch.nn.Conv2d) and classifier.kernel_size == (1, 1)
+            )):
+                raise ValueError('--normalize-features requires a linear or 1x1 convolutional classifier.')
 
         if not criterion:
             raise ValueError('Criterion not passed to ModelBase.')
@@ -66,15 +76,39 @@ class ModelBase(torch.nn.Module):
             x = None
 
         if self.use_feature_cache:
-            return self.model.forward_head(x)
-        else:
-            return self.model(x)
+            return self.forward_head(x)
+
+        if self.normalize_features:
+            return self.forward_head(self.forward_features(x))
+
+        return self.model(x)
 
     def forward_head(self, x):
+        if self.normalize_features:
+            classifier = self.get_classifier()
+            if isinstance(classifier, torch.nn.Conv2d):
+                # timm's BiT models flatten the pooled 1x1 map for pre_logits.
+                return classifier(x[:, :, None, None]).flatten(1)
+
+            return classifier(x)
+
         return self.model.forward_head(x)
 
     def forward_features(self, x):
-        return self.model.forward_features(x)
+        features = self.model.forward_features(x)
+        if not self.normalize_features:
+            return features
+
+        # Pool tokens/spatial maps before normalizing. Cached and online
+        # extraction share this path, and the classifier adds its bias later.
+        pooled = self.model.forward_head(features, pre_logits=True)
+        if not isinstance(pooled, torch.Tensor) or pooled.ndim != 2:
+            raise ValueError('--normalize-features expects one pooled vector per image.')
+
+        # The default epsilon underflows in half precision on a zero vector.
+        eps = max(1e-12, torch.finfo(pooled.dtype).tiny)
+
+        return torch.nn.functional.normalize(pooled, dim=1, eps=eps)
 
     def criterion(self, logits, targets):
         return self._criterion(logits, targets)

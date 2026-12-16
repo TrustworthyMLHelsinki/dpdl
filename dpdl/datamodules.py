@@ -777,9 +777,8 @@ class ImageDataModule(DataModule):
             with torch.no_grad():
                 features = model.forward_features(inputs)
 
-            examples['features'] = features.cpu()
-
-            return examples
+            # Dataset.map merges the dictionary, so let's just return what we need
+            return {'features': features.cpu()}
 
         model = model.to(self.device)
         model.eval()
@@ -790,7 +789,7 @@ class ImageDataModule(DataModule):
             _extract_features,
             model,
             self._image_field,
-            self.transforms,
+            None if self._cache_transforms else self.transforms,
             self.device,
             model_dtype,
         )
@@ -798,9 +797,10 @@ class ImageDataModule(DataModule):
         if torch.distributed.get_rank() == 0:
             log.info(f' - Processing {len(self.train_dataset)} examples in the train dataset.')
 
-        datasets_map_bs = 512
-
         device_str = 'cuda' if self.device.type == 'cuda' else 'cpu'
+
+        # Number of examples that surely fit in GPU memory
+        datasets_map_bs = self.physical_batch_size
 
         self.train_dataset = self.train_dataset.with_format('torch', device=device_str).map(
             _extract_features_fn,

@@ -90,6 +90,7 @@ class ModelFactory:
             model_instance=model_instance,
             output_dim=output_dim,
             use_feature_cache=configuration.cache_features,
+            normalize_features=configuration.normalize_features,
             criterion=loss_fn,
             metrics=metrics
         )
