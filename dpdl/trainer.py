@@ -7,7 +7,6 @@ from collections.abc import Mapping
 
 import opacus
 import torch
-from opacus import GradSampleModule
 from opacus.distributed import DifferentiallyPrivateDistributedDataParallel
 from opacus.utils.batch_memory_manager import BatchMemoryManager
 
@@ -19,7 +18,6 @@ from .datamodules import DataModule, DataModuleFactory
 from .device import resolve_device
 from .loss_factory import LossFactory
 from .metrics_factory import MetricsFactory
-from .models.model_base import ModelBase
 from .models.model_factory import ModelFactory
 from .optimizers import OptimizerFactory
 from .utils import is_global_zero, seed_everything, shift_and_flatten
@@ -336,13 +334,12 @@ class Trainer:
     def _unwrap_model(self):
         m = self.model
 
-        # model can be wrapped inside many module, such as
-        # DDP, Opacus' DPDDP or GradSampleModule, and HuggingFace's
-        # PeftModule. Let's just unwrap the all the get to ModelBase
+        # the non-private model is wrapped inside DDP. The private model
+        # isn't wrapped at all, as Opacus attaches its hooks directly to it.
         while hasattr(m, 'module'):
             m = m.module
 
-        return m  # ModelBase
+        return m  # ModelBase or HuggingFace's PeftModel
 
     def _calculate_steps_per_epoch(self):
         N = len(self.datamodule.get_dataloader('train').dataset)
@@ -350,32 +347,7 @@ class Trainer:
         return math.ceil(N / B)
 
     def save_model(self, fpath, adapters_only=False):
-        def unwrap_model_for_saving(m):
-            # strip opacus and distributed models until we hit
-            # either a ModelBase or HuggingFace's PeftModel
-            while True:
-                # Strip Opacus' GradSampleModule
-                if isinstance(m, opacus.GradSampleModule):
-                    m = m._module
-                    continue
-
-                # Strip Opacus' DP DPDDP
-                if isinstance(m, opacus.distributed.DifferentiallyPrivateDistributedDataParallel):
-                    m = m.module
-                    continue
-
-                # Strip standard DDP
-                if isinstance(m, torch.nn.parallel.DistributedDataParallel):
-                    m = m.module
-                    continue
-
-                # Stop when we if we found what we want
-                if isinstance(m, (PeftModel, ModelBase)):
-                    return m
-
-            return m
-
-        model = unwrap_model_for_saving(self.model)
+        model = self._unwrap_model()
 
         if isinstance(model, PeftModel):
             if adapters_only:
@@ -500,17 +472,17 @@ class DifferentiallyPrivateTrainer(Trainer):
 
         self.model = self.model.to(self.device)
 
-        # let's be distributed by default and wrap the model for Opacus DDP.
-        # DifferentiallyPrivateDistributedDataParallel is actually a no-op in Opacus, but
-        # let's wrap anyway in case of future api changes. https://opacus.ai/tutorials/ddp_tutorial
-        model = opacus.distributed.DifferentiallyPrivateDistributedDataParallel(self.model)
+        # let's be distributed by default. Opacus picks the distributed optimizer and sampler
+        # when it's handed a DPDDP, which also syncs the initial weights over the ranks.
+        #  https://opacus.ai/tutorials/ddp_tutorial
+        model = DifferentiallyPrivateDistributedDataParallel(self.model)
 
         optimizer = self.optimizer
         train_dataloader = self.datamodule.get_dataloader('train')
 
         # setup differential privacy for the model, optimize, and dataloader
         if self._has_target_privacy_params():
-            dp_model, dp_optimizer, dp_dataloader = self.privacy_engine.make_private_with_epsilon(
+            self.grad_sample_hooks, dp_optimizer, dp_dataloader = self.privacy_engine.make_private_with_epsilon(
                 module=model,
                 optimizer=optimizer,
                 data_loader=train_dataloader,
@@ -523,12 +495,13 @@ class DifferentiallyPrivateTrainer(Trainer):
                 poisson_sampling=self.poisson_sampling,
                 normalize_clipping=self.normalize_clipping,
                 total_steps=self.total_steps,
+                wrap_model=False,
             )
         else:
             if self.target_epsilon == -1:
                 self.noise_multiplier = 0
 
-            dp_model, dp_optimizer, dp_dataloader = self.privacy_engine.make_private(
+            self.grad_sample_hooks, dp_optimizer, dp_dataloader = self.privacy_engine.make_private(
                 module=model,
                 optimizer=optimizer,
                 data_loader=train_dataloader,
@@ -539,10 +512,10 @@ class DifferentiallyPrivateTrainer(Trainer):
                 poisson_sampling=self.poisson_sampling,
                 normalize_clipping=self.normalize_clipping,
                 total_steps=self.total_steps,
+                wrap_model=False,
             )
 
         # now we can start using the DP'ifyed stuff
-        self.model = dp_model
         self.datamodule.set_dataloader('train', dp_dataloader)
         self.optimizer = dp_optimizer
 
@@ -556,10 +529,11 @@ class DifferentiallyPrivateTrainer(Trainer):
     def get_noise_multiplier(self):
         return self.noise_multiplier
 
-    def _unwrap_model(self):
-        # the model is wrapped inside Opacus, and Opacus distributed.
-        # let's unwrap the vanilla model and return it
-        return self.model._module.module
+    def fit(self):
+        super().fit()
+
+        # the hooks live on the model itself, so we need to clean up
+        self.grad_sample_hooks.cleanup()
 
     def _fit_total_steps(self):
         # here we'll keep track of our approximate epochs

@@ -21,6 +21,7 @@ dependencies = [
   "optuna-integration",
   "botorch",
   "torchmetrics",
+  "opacus>=1.6.0",
   "pydantic",
   "typer",
   "multiprocess",
