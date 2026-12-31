@@ -87,11 +87,12 @@ For e.g. calculating batch statistics, use the [Callback system](callbacks.md) t
 
 In addition to basic `Trainer` functionality, `DifferentiallyPrivateTrainer` creates an Opacus [Privacy Engine](https://opacus.ai/api/privacy_engine.html) to manage differential privacy.
 For this, we:
-- Wrap the model in DP-aware modules.
+- Attach Opacus' per-sample gradient hooks directly to the model (`wrap_model=False`). `self.model` stays a plain `ModelBase` (or `PeftModel`), and the hooks are removed at the end of `fit()`.
+- Replace the optimizer with a DP optimizer that clips the per-sample gradients and adds noise.
 - Replace the training dataloader with a DP-compatible sampler.
 - Configure sampling and accounting via `make_private` (if `--noise-multiplier` is given) or `make_private_with_epsilon` (if `--target-epsilon` is given).
 
-In essence, DP training mode just uses Opacus to wrap the model, optimizer, and dataloader while keeping the rest of the training loop structure the same.
+In essence, DP training mode just uses Opacus to hook the model and to wrap the optimizer and dataloader while keeping the rest of the training loop structure the same.
 
 ## Callbacks and logging
 

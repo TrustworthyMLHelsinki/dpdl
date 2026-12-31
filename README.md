@@ -41,16 +41,12 @@ pip install -U pip
 pip install -e .
 ```
 
-Some features (`--use-steps` and `--normalize-clipping`) require our fork of Opacus:
+DPDL trains on the unwrapped model, which requires Opacus 1.6.0 or newer. `pip install -e .` installs the official release.
+
+Some features (`--use-steps`, `--normalize-clipping` and `--clipping-mode auto`) require our fork of Opacus:
 
 ```bash
 pip install "git+https://github.com/DPBayes/opacus.git"
-```
-
-Otherwise, the official Opacus can be installed by
-
-```bash
-pip install opacus
 ```
 
 ### Test your installation
